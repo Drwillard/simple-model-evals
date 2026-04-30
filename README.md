@@ -1,6 +1,6 @@
 # DeepEval Docker Compose Project
 
-A containerized setup for testing and evaluating LLM applications using DeepEval with both OpenAI and local Ollama models.
+A containerized setup for testing and evaluating LLM applications using DeepEval with OpenAI, Anthropic, and local Ollama models.
 
 ## Project Structure
 
@@ -46,15 +46,20 @@ cp .env.example .env
 Edit `.env` with your configuration:
 
 ```
-# For OpenAI (optional)
+# OpenAI (optional, required if MODEL_TYPE includes openai)
 OPENAI_API_KEY=your_openai_api_key_here
+OPENAI_MODEL=gpt-4o-mini,gpt-4.1-mini
 
-# For Ollama (runs in Docker)
-OLLAMA_HOST=http://ollama:11434
-OLLAMA_MODEL=llama2
+# Anthropic (optional, required if MODEL_TYPE includes anthropic)
+ANTHROPIC_API_KEY=your_anthropic_api_key_here
+ANTHROPIC_MODEL=claude-3-5-haiku-latest
 
-# Test both models
-MODEL_TYPE=both
+# Ollama (optional, required if MODEL_TYPE includes ollama)
+OLLAMA_HOST=http://host.docker.internal:11434
+OLLAMA_MODEL=qwen2.5:7b
+
+# CSV list of providers
+MODEL_TYPE=openai,anthropic,ollama
 ```
 
 ### 2. Build and Run with Docker Compose
@@ -102,9 +107,22 @@ docker compose run -T --rm deepeval python
 
 Configure which models to use via `MODEL_TYPE`:
 
-- `"openai"` - Only OpenAI models
-- `"ollama"` - Only local Ollama models
-- `"both"` - Both models (default)
+- CSV providers, for example:
+  - `openai`
+  - `ollama`
+  - `anthropic`
+  - `openai,ollama`
+  - `openai,anthropic,ollama`
+- Legacy compatibility: `both` still maps to all providers.
+
+### OpenAI Model Lists
+
+`OPENAI_MODEL` accepts one model name or a CSV list.  
+When you provide a list, each OpenAI model is evaluated in the same run.
+
+Examples:
+- `OPENAI_MODEL=gpt-4o-mini`
+- `OPENAI_MODEL=gpt-4o-mini,gpt-4.1-mini`
 
 ## DeepEval Features
 
@@ -138,9 +156,19 @@ print(client.available_models())
 ```python
 from llm_client import LLMClient
 
-client = LLMClient(model_type="openai")
+client = LLMClient(model_type="openai", openai_model="gpt-4o-mini,gpt-4.1-mini")
 response = client.call_openai("Your prompt here")
 print(response.content)
+```
+
+### Anthropic Only
+
+```python
+from llm_client import LLMClient
+
+client = LLMClient(model_type="anthropic", anthropic_model="claude-3-5-haiku-latest")
+responses = client.call("Your prompt here")
+print(responses["anthropic"].content)
 ```
 
 ### Ollama Only
@@ -293,16 +321,22 @@ docker-compose down -v
 ```
 # OpenAI Configuration
 OPENAI_API_KEY=your_openai_api_key
+OPENAI_MODEL=gpt-4o-mini,gpt-4.1-mini
 
-# Ollama Configuration
-OLLAMA_HOST=http://ollama:11434
-OLLAMA_MODEL=llama2
+# Anthropic Configuration
+ANTHROPIC_API_KEY=your_anthropic_api_key
+ANTHROPIC_MODEL=claude-3-5-haiku-latest
+
+# Ollama Configuration (Docker on Windows/Mac)
+OLLAMA_HOST=http://host.docker.internal:11434
+OLLAMA_MODEL=qwen2.5:7b
 
 # Model Selection
-MODEL_TYPE=both              # Options: "openai", "ollama", "both"
+MODEL_TYPE=openai,ollama     # CSV providers: openai, anthropic, ollama
+                              # Legacy: "both" maps to all providers
 
-# Python
-PYTHONUNBUFFERED=1
+# DeepEval
+DEEPEVAL_TELEMETRY_OPT_OUT=true
 ```
 
 ## Troubleshooting
