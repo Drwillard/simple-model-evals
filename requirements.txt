@@ -1,0 +1,9 @@
+deepeval
+python-dotenv
+openai
+anthropic
+ollama
+requests
+pydantic
+pytest
+httpx

@@ -1,0 +1,13 @@
+version: '3.8'
+
+services:
+  deepeval:
+    build: .
+    container_name: deepeval-app
+    volumes:
+      - .:/app
+      - /app/__pycache__
+    environment:
+      - PYTHONUNBUFFERED=1
+    ports:
+      - "8000:8000"
