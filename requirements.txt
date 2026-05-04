@@ -7,3 +7,7 @@ requests
 pydantic
 pytest
 httpx
+sentence-transformers>=2.7.0
+langchain>=1.2.16
+langchain-community>=0.4.1
+ipex-llm[all]==2.2.0

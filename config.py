@@ -33,6 +33,11 @@ class Config:
     # DeepEval Configuration
     DEEPEVAL_API_KEY: Optional[str] = os.getenv("DEEPEVAL_API_KEY")
 
+    # BGE Embeddings Configuration
+    EMBEDDINGS_MODEL: str = os.getenv("EMBEDDINGS_MODEL", "BAAI/bge-large-en-v1.5")
+    EMBEDDINGS_USE_IPEX: bool = os.getenv("EMBEDDINGS_USE_IPEX", "False").lower() == "true"
+    EMBEDDINGS_NORMALIZE: bool = os.getenv("EMBEDDINGS_NORMALIZE", "True").lower() == "true"
+
     # Application Configuration
     DEBUG: bool = os.getenv("DEBUG", "False").lower() == "true"
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
@@ -69,6 +74,8 @@ class Config:
             f"OpenAI Configured: {'✅' if cls.OPENAI_API_KEY else '❌'}",
             f"Ollama Host: {cls.OLLAMA_HOST}",
             f"Ollama Model: {cls.OLLAMA_MODEL}",
+            f"Embeddings Model: {cls.EMBEDDINGS_MODEL}",
+            f"Embeddings IPEX: {'✅' if cls.EMBEDDINGS_USE_IPEX else '❌'}",
             f"Debug Mode: {'✅' if cls.DEBUG else '❌'}",
             "=" * 60,
         ]

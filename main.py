@@ -7,8 +7,13 @@ import os
 import json
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
+
+import numpy as np
 from dotenv import load_dotenv
 from llm_client import LLMClient
+from config import Config
+from embeddings_client import EmbeddingsFactory
 from deepeval.metrics import (
     AnswerRelevancyMetric,
     ContextualPrecisionMetric,
@@ -43,6 +48,15 @@ def initialize_client() -> LLMClient:
     return client
 
 
+def initialize_embeddings_client():
+    """Initialize the shared embeddings client for similarity comparisons."""
+    return EmbeddingsFactory.create_bge_embeddings(
+        model_name=Config.EMBEDDINGS_MODEL,
+        normalize_embeddings=Config.EMBEDDINGS_NORMALIZE,
+        use_ipex=Config.EMBEDDINGS_USE_IPEX,
+    )
+
+
 def test_with_models(client: LLMClient, prompt: str, system_prompt: str = None):
     """Test a prompt with available models"""
     print(f"\n📝 Prompt: {prompt}")
@@ -70,8 +84,13 @@ def test_with_models(client: LLMClient, prompt: str, system_prompt: str = None):
     return responses
 
 
-def evaluate_responses(prompt: str, responses: dict) -> dict:
-    """Evaluate each model response with DeepEval metrics."""
+def evaluate_responses(
+    prompt: str,
+    responses: dict,
+    reference_text: Optional[str] = None,
+    embeddings_client=None,
+) -> dict:
+    """Evaluate each model response with DeepEval metrics and optional embedding similarity."""
     results = {}
     for model_name, response in responses.items():
         if isinstance(response, dict) and "error" in response:
@@ -85,6 +104,12 @@ def evaluate_responses(prompt: str, responses: dict) -> dict:
         metric = AnswerRelevancyMetric(threshold=0.7, async_mode=False)
         metric.measure(test_case)
 
+        embedding_similarity = None
+        if reference_text and embeddings_client is not None:
+            embedding_similarity = _compute_embedding_similarity(
+                embeddings_client, reference_text, response.content
+            )
+
         results[model_name] = {
             "score": metric.score,
             "passed": metric.success,
@@ -93,6 +118,7 @@ def evaluate_responses(prompt: str, responses: dict) -> dict:
             "ttft_seconds": response.ttft_seconds,
             "output_tokens": response.output_tokens,
             "tokens_per_second": response.tokens_per_second,
+            "embedding_similarity": embedding_similarity,
         }
     return results
 
@@ -100,25 +126,27 @@ def evaluate_responses(prompt: str, responses: dict) -> dict:
 def print_eval_summary(test_name: str, eval_results: dict):
     """Print compact comparison table for model metric results."""
     print(f"\nDeepEval Results ({test_name})")
-    print("-" * 120)
-    print(f"{'Model':<24} {'Score':<8} {'Pass':<6} {'Latency':<9} {'TTFT':<9} {'Speed':<10} Reason")
-    print("-" * 120)
+    print("-" * 140)
+    print(f"{'Model':<24} {'Score':<8} {'Pass':<6} {'Latency':<9} {'TTFT':<9} {'Speed':<10} {'EmbedSim':<9} Reason")
+    print("-" * 140)
     for model_name, result in eval_results.items():
         if "error" in result:
-            print(f"{model_name:<12} {'-':<8} {'NO':<6} {result['error']}")
+            print(f"{model_name:<24} {'-':<8} {'NO':<6} {result['error']}")
             continue
         reason = (result["reason"] or "").replace("\n", " ").strip()
-        if len(reason) > 45:
-            reason = reason[:42] + "..."
+        if len(reason) > 35:
+            reason = reason[:32] + "..."
+        embed_sim = result.get("embedding_similarity")
+        embed_sim_text = f"{embed_sim:<9.3f}" if embed_sim is not None else "-        "
         print(
             f"{model_name:<24} {result['score']:<8.3f} "
             f"{str(result['passed']):<6} "
             f"{result['latency_seconds']:<9.2f} "
             f"{result['ttft_seconds']:<9.2f} "
             f"{result['tokens_per_second']:<10.2f} "
-            f"{reason}"
+            f"{embed_sim_text} {reason}"
         )
-    print("-" * 120)
+    print("-" * 140)
 
 
 def _to_serializable(obj):
@@ -133,6 +161,31 @@ def _to_serializable(obj):
     if hasattr(obj, "__dict__"):
         return _to_serializable(vars(obj))
     return str(obj)
+
+
+def _compute_cosine_similarity(a: list[float], b: list[float]) -> float:
+    a_vec = np.array(a, dtype=float)
+    b_vec = np.array(b, dtype=float)
+    if a_vec.size == 0 or b_vec.size == 0:
+        return 0.0
+    denom = np.linalg.norm(a_vec) * np.linalg.norm(b_vec)
+    if denom == 0.0:
+        return 0.0
+    return float(np.dot(a_vec, b_vec) / denom)
+
+
+def _compute_embedding_similarity(
+    embeddings_client,
+    reference_text: str,
+    response_text: str,
+) -> float:
+    try:
+        reference_embedding = embeddings_client.embed_query(reference_text)
+        response_embedding = embeddings_client.embed_query(response_text)
+        return _compute_cosine_similarity(reference_embedding, response_embedding)
+    except Exception as exc:
+        print(f"⚠️  Embedding similarity failed: {exc}")
+        return 0.0
 
 
 def _build_text_summary(run_results: list) -> str:
@@ -151,6 +204,7 @@ def _build_text_summary(run_results: list) -> str:
                     f"latency={result.get('latency_seconds', 0.0):.2f}s, "
                     f"ttft={result.get('ttft_seconds', 0.0):.2f}s, "
                     f"speed={result.get('tokens_per_second', 0.0):.2f} tok/s, "
+                    f"embed_sim={result.get('embedding_similarity', 0.0):.3f}, "
                     f"reason={result['reason']}"
                 )
                 continue
@@ -163,7 +217,7 @@ def _build_text_summary(run_results: list) -> str:
                     f"output_tokens={perf.get('output_tokens', 0)}"
                 )
             for metric_name, metric_result in result.items():
-                if metric_name == "_performance":
+                if metric_name in {"_performance", "embedding_similarity"}:
                     continue
                 lines.append(
                     f"{model_name} | {metric_name}: score={metric_result['score']:.3f}, "
@@ -202,7 +256,13 @@ def save_results(run_results: list):
     print(f"  - {latest_txt_path}")
 
 
-def evaluate_rag_responses(prompt: str, expected_output: str, retrieval_context: list, responses: dict) -> dict:
+def evaluate_rag_responses(
+    prompt: str,
+    expected_output: str,
+    retrieval_context: list,
+    responses: dict,
+    embeddings_client=None,
+) -> dict:
     """Evaluate responses with RAG-focused DeepEval metrics."""
     results = {}
     for model_name, response in responses.items():
@@ -229,6 +289,11 @@ def evaluate_rag_responses(prompt: str, expected_output: str, retrieval_context:
             "output_tokens": response.output_tokens,
             "tokens_per_second": response.tokens_per_second,
         }
+        if embeddings_client is not None:
+            model_results["embedding_similarity"] = _compute_embedding_similarity(
+                embeddings_client, expected_output, response.content
+            )
+
         for metric in metrics:
             metric.measure(test_case)
             metric_name = metric.__class__.__name__
@@ -244,19 +309,22 @@ def evaluate_rag_responses(prompt: str, expected_output: str, retrieval_context:
 def print_rag_eval_summary(test_name: str, eval_results: dict):
     """Print RAG metric summary for each model."""
     print(f"\nDeepEval RAG Results ({test_name})")
-    print("-" * 130)
-    print(f"{'Model':<20} {'Metric':<28} {'Score':<8} {'Pass':<6} {'Latency':<9} {'TTFT':<9} {'Speed':<10} Reason")
-    print("-" * 130)
+    print("-" * 150)
+    print(f"{'Model':<20} {'Metric':<28} {'Score':<8} {'Pass':<6} {'Latency':<9} {'TTFT':<9} {'Speed':<10} {'EmbedSim':<9} Reason")
+    print("-" * 150)
     for model_name, model_results in eval_results.items():
         if "error" in model_results:
-            print(f"{model_name:<10} {'-':<28} {'-':<8} {'NO':<6} {model_results['error']}")
+            print(f"{model_name:<20} {'-':<28} {'-':<8} {'NO':<6} {model_results['error']}")
             continue
         perf = model_results.get("_performance", {})
         latency = perf.get("latency_seconds", 0.0)
         ttft = perf.get("ttft_seconds", 0.0)
         speed = perf.get("tokens_per_second", 0.0)
+        embed_sim = model_results.get("embedding_similarity")
+        embed_sim_text = f"{embed_sim:<9.3f}" if embed_sim is not None else "-        "
+        first_metric = True
         for metric_name, result in model_results.items():
-            if metric_name == "_performance":
+            if metric_name in {"_performance", "embedding_similarity"}:
                 continue
             reason = (result["reason"] or "").replace("\n", " ").strip()
             if len(reason) > 35:
@@ -265,12 +333,13 @@ def print_rag_eval_summary(test_name: str, eval_results: dict):
                 f"{model_name:<20} {metric_name:<28} {result['score']:<8.3f} "
                 f"{str(result['passed']):<6} "
                 f"{latency:<9.2f} {ttft:<9.2f} {speed:<10.2f} "
-                f"{reason}"
+                f"{embed_sim_text if first_metric else ' ' * 9} {reason}"
             )
-    print("-" * 130)
+            first_metric = False
+    print("-" * 150)
 
 
-def test_summarization_with_models():
+def test_summarization_with_models(embeddings_client):
     """Example: Test summarization with both models"""
     print("\n\n🧪 TEST 1: Summarization Task")
     print("=" * 60)
@@ -279,14 +348,23 @@ def test_summarization_with_models():
 
     system_prompt = "You are a helpful assistant. Provide concise summaries."
     prompt = "Summarize this in 2 sentences: The saguaro cactus is a large, tree-like cactus species native to the Sonoran Desert in Arizona and Mexico. It can grow over 40 feet tall and live for more than 150 years, providing important habitat for desert wildlife."
+    reference_output = (
+        "The saguaro cactus is a tall, tree-like desert cactus native to the Sonoran Desert in Arizona and Mexico. "
+        "It can live over 150 years and provides important habitat for wildlife."
+    )
 
     responses = test_with_models(client, prompt, system_prompt)
-    eval_results = evaluate_responses(prompt, responses)
+    eval_results = evaluate_responses(
+        prompt,
+        responses,
+        reference_text=reference_output,
+        embeddings_client=embeddings_client,
+    )
     print_eval_summary("Summarization", eval_results)
     return {"task": "Summarization", "responses": responses, "eval_results": eval_results}
 
 
-def test_qa_with_models():
+def test_qa_with_models(embeddings_client):
     """Example: Test Q&A with both models"""
     print("\n\n🧪 TEST 2: Question Answering")
     print("=" * 60)
@@ -295,14 +373,22 @@ def test_qa_with_models():
 
     system_prompt = "You are a helpful assistant. Answer questions accurately and concisely."
     prompt = "What does a saguaro cactus look like?"
+    reference_output = (
+        "A saguaro cactus is a tall, tree-like cactus with upward-reaching arms, native to the Sonoran Desert in Arizona and Mexico."
+    )
 
     responses = test_with_models(client, prompt, system_prompt)
-    eval_results = evaluate_responses(prompt, responses)
+    eval_results = evaluate_responses(
+        prompt,
+        responses,
+        reference_text=reference_output,
+        embeddings_client=embeddings_client,
+    )
     print_eval_summary("Q&A", eval_results)
     return {"task": "Q&A", "responses": responses, "eval_results": eval_results}
 
 
-def test_creative_with_models():
+def test_creative_with_models(embeddings_client):
     """Example: Test creative writing with both models"""
     print("\n\n🧪 TEST 3: Creative Writing")
     print("=" * 60)
@@ -310,14 +396,24 @@ def test_creative_with_models():
     client = initialize_client()
 
     prompt = "Write a short haiku about a saguaro cactus."
+    reference_output = (
+        "Moonlit cactus stands,\n"
+        "arms reaching out into silent sand,\n"
+        "desert dawn awakens."
+    )
 
     responses = test_with_models(client, prompt)
-    eval_results = evaluate_responses(prompt, responses)
+    eval_results = evaluate_responses(
+        prompt,
+        responses,
+        reference_text=reference_output,
+        embeddings_client=embeddings_client,
+    )
     print_eval_summary("Creative", eval_results)
     return {"task": "Creative", "responses": responses, "eval_results": eval_results}
 
 
-def test_rag_with_models():
+def test_rag_with_models(embeddings_client):
     """Example: Evaluate retrieval quality with DeepEval RAG metrics."""
     print("\n\nRAG TEST: Retrieval Quality")
     print("=" * 60)
@@ -350,6 +446,7 @@ def test_rag_with_models():
         expected_output=expected_output,
         retrieval_context=retrieval_context,
         responses=responses,
+        embeddings_client=embeddings_client,
     )
     print_rag_eval_summary("Saguaro Retrieval", eval_results)
     return {"task": "RAG", "responses": responses, "eval_results": eval_results}
@@ -398,11 +495,12 @@ def main():
 
     # Run tests
     try:
+        embeddings_client = initialize_embeddings_client()
         run_results = []
-        run_results.append(test_summarization_with_models())
-        run_results.append(test_qa_with_models())
-        run_results.append(test_creative_with_models())
-        run_results.append(test_rag_with_models())
+        run_results.append(test_summarization_with_models(embeddings_client))
+        run_results.append(test_qa_with_models(embeddings_client))
+        run_results.append(test_creative_with_models(embeddings_client))
+        run_results.append(test_rag_with_models(embeddings_client))
         save_results(run_results)
 
         print("\n\n✅ All tests completed!")

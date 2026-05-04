@@ -117,7 +117,7 @@ Configure which models to use via `MODEL_TYPE`:
 
 ### OpenAI Model Lists
 
-`OPENAI_MODEL` accepts one model name or a CSV list.  
+`OPENAI_MODEL` accepts one model name or a CSV list.
 When you provide a list, each OpenAI model is evaluated in the same run.
 
 Examples:
@@ -133,6 +133,7 @@ This project includes setup for:
 - **Test Cases**: Define LLM test cases with inputs and expected outputs
 - **Metrics**: Evaluate LLM outputs using various metrics (Summarization, Faithfulness, Relevance, etc.)
 - **Unified Client**: Switch between models with a single interface
+- **Embedding Similarity**: Compare model responses to reference texts using local BGE embeddings for semantic similarity scoring
 
 ## Using the LLM Client
 
@@ -190,6 +191,137 @@ responses = client.call(
     system_prompt="You are a helpful assistant"
 )
 ```
+
+## BGE Local Embeddings with IPEX-LLM
+
+This project includes support for **BGE (Base General Embeddings)** with **IPEX-LLM optimization** for efficient local embeddings on CPU.
+
+### Integration with Evaluations
+
+Embedding similarity is automatically computed in `main.py` evaluations when reference texts are provided. The cosine similarity score (EmbedSim) is displayed alongside other metrics in the unified evaluation output, allowing for like-for-like comparison of model responses based on semantic closeness to expected outputs.
+
+Example output table:
+```
+DeepEval Results (Summarization)
+--------------------------------------------------------------------------------------------------------------------------------------------
+Model                    Score    Pass   Latency   TTFT      Speed      EmbedSim  Reason
+--------------------------------------------------------------------------------------------------------------------------------------------
+ollama                   1.000    True   1.03      0.33      52.80      0.978     The score is 1.00 because the re...
+--------------------------------------------------------------------------------------------------------------------------------------------
+```
+
+### Setup
+
+The embeddings dependencies are included in `requirements.txt`:
+
+```bash
+# Install with Docker Compose
+docker-compose build
+
+# Or locally
+pip install -r requirements.txt
+```
+
+### Configuration
+
+Add these to your `.env` file:
+
+```
+# BGE Embeddings Configuration (IPEX-LLM optimized)
+# Model options:
+#   - BAAI/bge-large-en-v1.5 (1024 dimensions, recommended, ~380MB)
+#   - BAAI/bge-base-en-v1.5 (768 dimensions, ~220MB)
+#   - BAAI/bge-small-en-v1.5 (384 dimensions, faster, ~100MB)
+EMBEDDINGS_MODEL=BAAI/bge-large-en-v1.5
+
+# Use IPEX-LLM optimization for CPU inference (significant speedup on Intel CPUs)
+EMBEDDINGS_USE_IPEX=True
+
+# Normalize embeddings for similarity search
+EMBEDDINGS_NORMALIZE=True
+```
+
+### Basic Usage
+
+```python
+from embeddings_client import EmbeddingsFactory
+from config import Config
+
+# Create embeddings client
+embeddings = EmbeddingsFactory.create_bge_embeddings(
+    model_name=Config.EMBEDDINGS_MODEL,
+    normalize_embeddings=Config.EMBEDDINGS_NORMALIZE,
+    use_ipex=Config.EMBEDDINGS_USE_IPEX,
+)
+
+# Embed documents
+documents = [
+    "This is the first document.",
+    "Here is the second document.",
+]
+result = embeddings.embed_documents(documents)
+print(f"Embedding dimension: {result.dimension}")
+print(f"Model: {result.model}")
+
+# Embed a query
+query = "What is this about?"
+query_embedding = embeddings.embed_query(query)
+
+# Embed in batches for better performance
+large_document_list = [f"Document {i}" for i in range(1000)]
+batch_result = embeddings.embed_batch(large_document_list, batch_size=32)
+```
+
+### Semantic Similarity Example
+
+```python
+import numpy as np
+from embeddings_client import EmbeddingsFactory
+
+embeddings = EmbeddingsFactory.create_bge_embeddings()
+
+# Documents
+documents = [
+    "Python is a programming language",
+    "Machine learning is about data",
+    "Deep learning uses neural networks",
+    "Dogs are loyal pets",
+    "Cats are independent animals",
+]
+
+# Query
+query = "What is artificial intelligence?"
+
+# Get embeddings
+query_embedding = embeddings.embed_query(query)
+doc_result = embeddings.embed_documents(documents)
+
+# Calculate cosine similarity
+query_vec = np.array(query_embedding)
+for doc, doc_emb in zip(documents, doc_result.embeddings):
+    doc_vec = np.array(doc_emb)
+    similarity = np.dot(query_vec, doc_vec) / (
+        np.linalg.norm(query_vec) * np.linalg.norm(doc_vec)
+    )
+    print(f"{similarity:.4f} | {doc}")
+```
+
+### Run Examples
+
+```bash
+# Docker
+docker-compose run -T --rm deepeval python embeddings_example.py
+
+# Locally
+python embeddings_example.py
+```
+
+### Performance Notes
+
+- **IPEX-LLM**: Optimized for Intel CPUs; provides 2-10x speedup on compatible hardware
+- **First run**: Model download (100MB-400MB depending on model size)
+- **Batch processing**: Use `embed_batch()` for 100+ documents for better throughput
+- **Normalized embeddings**: Recommended for semantic search and similarity tasks
 
 ## Running Tests
 
